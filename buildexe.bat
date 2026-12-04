@@ -1,16 +1,16 @@
 @echo off
-title Bina EXE - Sistem Automasi Resit Kerajaan v2.6.0
+title Bina EXE - Sistem Automasi Resit Kerajaan v3.0.0 (ENJIN 3.0)
 cd /d "%~dp0"
 
 echo ========================================================
-echo   MEMBINA FAIL EXE UNTUK VERSI 2.6.0
+echo   MEMBINA FAIL EXE UNTUK VERSI 3.0.0 (ENJIN 3.0)
 echo   Folder Kerja: %CD%
 echo ========================================================
 echo.
 
-if not exist "resit_gui_app_v2_6_0.py" (
-    echo [RALAT] Fail resit_gui_app_v2_6_0.py tidak dijumpai dalam folder ini!
-    echo Sila pastikan resit_gui_app_v2_6_0.py berada di %CD%.
+if not exist "resit_gui_app_v3_0_0.py" (
+    echo [RALAT] Fail resit_gui_app_v3_0_0.py tidak dijumpai dalam folder ini!
+    echo Sila pastikan resit_gui_app_v3_0_0.py berada di %CD%.
     pause
     exit /b 1
 )
@@ -41,8 +41,8 @@ if exist "%CD%\BlueBearRunning.gif" (
 )
 
 echo.
-echo [PROSES] Menjana ResitMasterlist_v2.6.0.exe...
-python -m PyInstaller --noconfirm --onefile --windowed --name "ResitMasterlist_v2.6.0" %TESS_FLAG% %GIF_FLAG% "resit_gui_app_v2_6_0.py"
+echo [PROSES] Menjana ResitMasterlist_v3.0.0.exe...
+python -m PyInstaller --noconfirm --onefile --windowed --name "ResitMasterlist_v3.0.0" %TESS_FLAG% %GIF_FLAG% "resit_gui_app_v3_0_0.py"
 
 if errorlevel 1 (
     echo.
@@ -51,13 +51,13 @@ if errorlevel 1 (
     exit /b 1
 )
 
-if exist "dist\ResitMasterlist_v2.6.0.exe" (
-    copy /y "dist\ResitMasterlist_v2.6.0.exe" "%CD%\ResitMasterlist_v2.6.0.exe" >nul
+if exist "dist\ResitMasterlist_v3.0.0.exe" (
+    copy /y "dist\ResitMasterlist_v3.0.0.exe" "%CD%\ResitMasterlist_v3.0.0.exe" >nul
 )
 
 echo.
 echo ========================================================
 echo   BERJAYA! Fail EXE telah sedia di:
-echo   %CD%\ResitMasterlist_v2.6.0.exe
+echo   %CD%\ResitMasterlist_v3.0.0.exe
 echo ========================================================
 pause
