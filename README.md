@@ -27,6 +27,7 @@ Sistem ini dibangunkan dan diperhalusi secara berperingkat berdasarkan keperluan
      - **Animasi Beruang Lebih Besar & Berjenaka:** Memperbesarkan saiz paparan animasi beruang (`BlueBearRunning.gif` / emoji sandaran) dengan kapsyen jenaka bergilir sepanjang tempoh menunggu proses imbasan OCR.
 
 ---
+<img width="1081" height="1035" alt="image" src="https://github.com/user-attachments/assets/0f84c74b-7834-4a27-a1dd-97005d113c4c" />
 
 ## Ciri-Ciri Utama
 
