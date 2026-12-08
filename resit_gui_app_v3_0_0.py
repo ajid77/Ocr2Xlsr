@@ -20,12 +20,12 @@ import pymupdf as fitz
 import pytesseract
 from PIL import Image, ImageFilter, ImageOps
 from openpyxl import load_workbook
-from openpyxl.styles import PatternFill
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
 # --- TETAPAN ASAS ---
 APP_VERSION = "3.0.0"
 DEFAULT_WORK_DIR = r"C:\Ocr2Xlsr"
-DEFAULT_START_BIL = 210
+DEFAULT_START_BIL = 1
 KOD_COLUMNS = ["G", "H", "I", "J", "K", "L", "M", "N"]
 
 BULAN_MELAYU = [
@@ -279,7 +279,8 @@ def bersihkan_nama_pembayar(raw_nama):
     s = re.sub(r"\bBINT[I1!\]|L]+\b", "BINTI", s)
     s = re.sub(r"[^A-Z0-9@/'\-\s.]", "", s)
     s = re.sub(r"\bBINT(?=\s)", "BINTI", s)
-    s = " ".join(s.split())
+    s = re.sub(r"^SIT(?=\s+[A-Z])", "SITI", s)
+    s = " ".join(s.split()).rstrip(" .,-/")
 
     if "BANK ISLAM" in s:
         return "BANK ISLAM"
@@ -347,6 +348,7 @@ def ekstrak_tarikh_transaksi_terlibat(teks_atas, tahun_sasaran=None, tarikh_resi
             continue
 
         if thn_int is not None:
+            # Benarkan tahun sasaran atau akhir tahun sebelumnya (Nov/Dis -> resit awal tahun baharu)
             if not (yy == thn_int or (yy == thn_int - 1 and mm in (11, 12))):
                 continue
         elif not (2000 <= yy <= 2099):
@@ -453,11 +455,10 @@ def _semak_baris_na_dan_status(teks):
     ada_label_na = False
     petikan_senarai = []
 
-    corak_na = r"(?<![A-Z0-9#])N\s*(?:[/|\\]|I(?=A\b)|1(?=A\b))\s*A(?![A-Z0-9])"
+    # Padankan label #N/A, #NA, N/A termasuk variasi OCR lazim pada jadual berbintik (#N/A, #NA, #NJA, N/A, N / A, NIA, N|A, N\A, N1A)
+    corak_na = r"(?:(?<![A-Z0-9])#\s*N\s*(?:[/|\\]\s*(?:J\s*)?|J\s*)?A(?![A-Z0-9])|(?<![A-Z0-9])N\s*(?:[/|\\]|I(?=A\b)|1(?=A\b))\s*A(?![A-Z0-9]))"
 
     for i, b_bersih in enumerate(baris_senarai):
-        if "#N/A" in b_bersih or "#N/ J A" in b_bersih or "#NJA" in b_bersih:
-            continue
         if re.search(corak_na, b_bersih):
             ada_label_na = True
             petikan_senarai.append(b_bersih)
@@ -490,6 +491,7 @@ def _semak_baris_na_dan_status(teks):
     adalah_sifar_jelas = False
     if ada_label_na and not nilai_dikesan:
         selepas_label = re.sub(corak_na, " ", petikan_gabung).strip()
+        # Sifar jelas hanya jika selepas 'N/A' terdapat tanda '-' atau '0.00' yang bersih tanpa sebarang digit 1-9 atau aksara kabur OCR
         ada_digit_bukan_sifar = bool(re.search(r"[1-9]", selepas_label))
         hanya_sengkang_atau_sifar = (
             bool(selepas_label)
@@ -510,7 +512,7 @@ def _ekstrak_nilai_na_pada_teks(teks):
 
 def ekstrak_peta_na_pecahan_kredit(pages_data, log_fn=None, nama_fail_pdf=""):
     """
-    Enjin 2.6.2 (Logikal Pengesanan N/A + Fallback Notifikasi Key-In Manual):
+    Enjin 2.6.0 (Logikal Pengesanan N/A + Fallback Notifikasi Key-In Manual):
     - Jika angka N/A positif berjaya dibaca dengan jelas & kolumnya sepadan tepat dengan saluran aktif -> laras automatik.
     - LOGIKAL FUNCTION FALLBACK: Jika terdapat baris 'N/A' (atau jadual pecahan berbintik/kabur sehingga baris N/A
       atau angkanya gagal dibaca dengan pasti / bilangan angka tidak sepadan dengan bilangan kolum saluran),
@@ -532,7 +534,16 @@ def ekstrak_peta_na_pecahan_kredit(pages_data, log_fn=None, nama_fail_pdf=""):
                 teks = teks + "\n" + teks_alt
                 jenis_hal = "JADUAL_PECAHAN"
 
+        # Semak juga jika halaman sokongan (bukan penyata/subsidiari individu) mempunyai label #N/A atau N/A berhampiran kata kunci jadual bank
         if jenis_hal != "JADUAL_PECAHAN":
+            adalah_senarai_subsidiari = (
+                "ACCOUNT STATEMENT" in teks
+                or "PAYMENT VIA INTERNET AND MOBILE BANKING" in teks
+                or ("MODE BAYARAN" in teks and "NO.KP" in teks.replace(" ", ""))
+                or (kesan_no_resit(teks) is not None and "RESIT RASMI" in teks)
+            )
+            if adalah_senarai_subsidiari:
+                continue
             _, ada_lbl_sok, sifar_sok, petik_sok = _semak_baris_na_dan_status(teks)
             ada_konteks_bank = any(k in teks for k in ("1836", "1858", "BANK ISLAM", "TPP", "PINDAHAN", "LAPUK", "PROFIT"))
             if ada_lbl_sok and ada_konteks_bank and not sifar_sok:
@@ -591,6 +602,7 @@ def ekstrak_peta_na_pecahan_kredit(pages_data, log_fn=None, nama_fail_pdf=""):
 
         nilai_valid = [v for v in nilai_na_halaman if v > 0.0]
 
+        # Semak sama ada jadual imbasan berbintik/kabur menyebabkan baris bawah (N/A) gagal dibaca oleh OCR
         kata_kunci_jadual = sum(1 for kw in ("JUMLAH", "TPP", "GANTI", "ETB", "LAPUK", "PROFIT") if kw in teks)
         jadual_kabur_tanpa_label_na = (not ada_label_na) and (kata_kunci_jadual < 5)
 
@@ -601,11 +613,13 @@ def ekstrak_peta_na_pecahan_kredit(pages_data, log_fn=None, nama_fail_pdf=""):
                 "info_na",
             )
 
+        # KES A: Nilai N/A positif berjaya dibaca dengan jelas & sepadan dengan kolum saluran aktif
         if nilai_valid and len(saluran_aktif) == len(nilai_valid):
             for sal, val in zip(saluran_aktif, nilai_valid):
                 peta_na[sal] = max(peta_na.get(sal, 0.0), round(val, 2))
             continue
 
+        # KES B: Angka N/A positif terbaca tetapi bilangan angka != bilangan saluran aktif (risiko salah kolum jika diteka)
         if nilai_valid and len(saluran_aktif) != len(nilai_valid):
             sebab = (
                 f"Nilai N/A {nilai_valid} dikesan pada Hlm.{pnum} ({nama_fail_pdf}), namun terdapat {len(saluran_aktif)} "
@@ -623,6 +637,8 @@ def ekstrak_peta_na_pecahan_kredit(pages_data, log_fn=None, nama_fail_pdf=""):
                 log_fn(f"    [PERLU KEY-IN MANUAL N/A] {sebab}", "amaran_kuning")
             continue
 
+        # KES C: Label 'N/A' wujud tetapi tiada angka dapat dibaca (dan bukan sengkang '-' sifar yang bersih),
+        # ATAU jadual pecahan kabur/berbintik sehingga baris 'N/A' tidak dapat dibaca langsung oleh OCR.
         if (ada_label_na and not adalah_sifar_jelas) or jadual_kabur_tanpa_label_na:
             if ada_label_na:
                 sebab = (
@@ -649,8 +665,9 @@ def ekstrak_peta_na_pecahan_kredit(pages_data, log_fn=None, nama_fail_pdf=""):
 
 def imbangkan_na_ke_lajur_n(rec, nilai_na):
     """
-    Menulis nilai N/A ke lajur 'N' (N/A (KOD A0452103)) dan mengurangkan amaun yang sama
-    daripada lajur 'G' (TPP (KOD A0452103)) supaya jumlah di lajur 'O' (=SUM(G:N)) kekal seimbang.
+    Enjin 2.5 (Final): Menulis nilai N/A ke lajur 'N' (N/A (KOD A0452103)) dan
+    mengurangkan amaun yang sama daripada lajur 'G' (TPP (KOD A0452103)) supaya
+    jumlah di lajur 'O' (=SUM(G:N)) serta amaun terkumpul kekal seimbang.
     """
     na_bersih = round(max(0.0, float(nilai_na or 0.0)), 2)
     if na_bersih <= 0.0:
@@ -680,21 +697,29 @@ def kesan_mode_bayaran_resit(upper_text, raw_pelanggan, nama_pembayar, report_mo
     if (
         "CIMB BANK" in nama_pembayar
         or "CIMB/" in raw_pelanggan
-        or re.search(r"KPTMAL|62300901C|CIMB\s*/\s*6000", upper_text)
+        or re.search(r"KPTMAL|62300901C|CIMB\s*/\s*6000|CIBBMYKL", upper_text)
     ):
         return "CIMB"
-    if re.search(r"\bBIMB\s*/\s*6000", upper_text) or "BANK ISLAM" in nama_pembayar:
+    if (
+        re.search(r"\bBIMB\s*/\s*6000|BIMBMYKL", upper_text)
+        or "BANK ISLAM" in nama_pembayar
+    ):
         return report_mode if report_mode.startswith("BIMB") else "BIMB836"
+    if re.search(r"KIRIMAN\s+WANG|WANG\s+POS", upper_text):
+        return "KIRIMAN WANG"
     if re.search(r"CARA\s+BAYARAN.*CEK|\bCEK\s+TEMPATAN\b", upper_text, re.DOTALL):
         return "CEK TEMPATAN"
     if re.search(r"CARA\s+BAYARAN.*TUNAI", upper_text, re.DOTALL):
         return "TUNAI"
+    if re.search(r"ELECTRONIC\s+FUND|\bEFT\b|PINDAHAN\s+KREDIT", upper_text):
+        return report_mode if report_mode else "BIMB836"
     return report_mode
 
 
 def parse_kew38e_receipt(source_label, page_text, page_img, report_mode, pdf_full_upper, file_mtime=0.0, tahun_lalai="2026"):
     upper_text = page_text.upper()
 
+    # Dokumen sokongan / jadual pecahan bukan resit Kew. 38E individu
     if klasifikasi_halaman_pdf(upper_text) == "JADUAL_PECAHAN":
         return None
 
@@ -751,6 +776,7 @@ def parse_kew38e_receipt(source_label, page_text, page_img, report_mode, pdf_ful
             ic_match = re.search(r"KP[TM]\.?\s*\([A-Z]+\)\s*(\d{11,13})", upper_text)
         if ic_match:
             raw_kp = ic_match.group(1).strip()
+            # Kekalkan rentetan jika bermula '0' (cth. kelahiran 2000-2009: 020627...) supaya sifar hadapan tidak hilang
             no_kp = raw_kp if raw_kp.startswith("0") else int(raw_kp)
 
     mode_bayaran = kesan_mode_bayaran_resit(upper_text, raw_pelanggan, nama_pembayar, report_mode)
@@ -811,23 +837,26 @@ def parse_kew38e_receipt(source_label, page_text, page_img, report_mode, pdf_ful
             catatan = "ALERT: SALAH KODING - MEMO RESIT MENUNJUKKAN GR (H0176103) TERSILAP MASUK BAWAH ETB (0181101)"
         else:
             catatan = "ALERT: SALAH KODING (SISTEM IGFMAS SECARA AUTOMATIK LETAK DI BAWAH ETB)"
-    elif (
-        amounts_by_col.get("K", 0.0) > 0
-        or amounts_by_col.get("L", 0.0) > 0
-        or "PEMULANGAN BALIK" in upper_text
-        or "PEMULANGAN BAKI" in upper_text
-        or "PULANGAN BALIK" in upper_text
-    ):
+    elif amounts_by_col.get("K", 0.0) > 0 or amounts_by_col.get("L", 0.0) > 0 or "PEMULANGAN BALIK" in upper_text or "PEMULANGAN BAKI" in upper_text or "PULANGAN BALIK" in upper_text:
+        # Ekstrak perihal / butiran pemulangan balik sebenar (tanpa kod teknikal EFT / SWIFT / amaun jadual)
         butiran_pem = ""
         for pat_p in (
-            r"((?:PEMULANGAN|PULANGAN)\s+(?:BALIK|BAKI)[^\n\r]+)",
+            r"((?:PEMULANGAN|PULANGAN)\s+(?:AMAUN|BAKI|SEMULA)[^\n\r]+)",
             r"(LEBIHAN\s+(?:BAYARAN|ELAUN|BIASISWA|ESH|EBU|EAP)[^\n\r]+)",
+            r"((?:PEMULANGAN|PULANGAN)\s+BALIK\s+(?!ELECTRONIC\s+FUND|TAHUN\s+SEMASA)[^\n\r]+)",
             r"(REFUND\s+[^\n\r]+)",
         ):
             m_p = re.search(pat_p, upper_text)
             if m_p:
                 cand_p = re.sub(r"\s+", " ", m_p.group(1)).strip(" -|:\t")
-                if len(cand_p) > 4 and not cand_p.startswith("KOD "):
+                # Buang ekor teknikal SWIFT/kod akaun/amaun jadual Kew.38E (cth: ELECTRONIC FUND BIMBMYKL B0441101 1,400.00)
+                cand_p = re.sub(
+                    r"\b(?:ELECTRONIC\s+FUND(?:\s+TRANSFER)?|BIMBMYKL|CIBBMYKL|[ABH]0\d{6}|0441\d{3}|0181101)\b.*$",
+                    "",
+                    cand_p,
+                ).strip(" -|:\t,.")
+                cand_p = re.sub(r"\b[0-9]{1,3}(?:,[0-9]{3})*\.[0-9]{2}\s*$", "", cand_p).strip(" -|:\t,.")
+                if len(cand_p) > 5 and not cand_p.startswith("KOD ") and cand_p not in ("PEMULANGAN BALIK", "PULANGAN BALIK"):
                     butiran_pem = cand_p[:95]
                     break
 
@@ -861,6 +890,7 @@ def parse_kew38e_receipt(source_label, page_text, page_img, report_mode, pdf_ful
         "FILE_MTIME": file_mtime,
         "NA_APPLIED": 0.0,
         "NA_UNBALANCED": 0.0,
+        "NA_UNCERTAIN_TPP_RED": False,
     }
 
 
@@ -911,10 +941,14 @@ def bina_jadual_ringkasan_teks(
         2,
     )
 
-    if round(float(jumlah_na_dilaras or 0.0), 2) > 0.0:
+    bil_resit_tpp_merah = sum(
+        1 for r in records_list
+        if r.get("NA_UNCERTAIN_TPP_RED") and float(r.get("AMOUNTS_BY_COL", {}).get("G", 0.0) or 0.0) > 0.0
+    )
+    if round(float(jumlah_na_dilaras or 0.0), 2) > 0.0 and not amaran_na_manual:
         na_status_str = f"RM {jumlah_na_dilaras:,.2f} (DILARAS AUTO)"
-    elif amaran_na_manual:
-        na_status_str = f"SEMAK & KEY-IN MANUAL ({len(amaran_na_manual)} JADUAL)"
+    elif amaran_na_manual or bil_resit_tpp_merah > 0:
+        na_status_str = f"TPP MERAH - ADJUST MANUAL ({max(1, bil_resit_tpp_merah)} RESIT)"
     else:
         na_status_str = "TIADA (RM 0.00)"
 
@@ -1211,6 +1245,7 @@ class ResitKerajaanApp:
         self.log_text = scrolledtext.ScrolledText(log_box, height=9, font=("Consolas", 9), state="disabled", bg="#FFF9FB", fg="#2D0A1D")
         self.log_text.pack(fill="both", expand=True)
         self.log_text.tag_configure("amaran_merah", foreground="#C00000", font=("Consolas", 9, "bold"))
+        self.log_text.tag_configure("teks_tpp_merah", foreground="#FF0000", font=("Consolas", 9, "bold"))
         self.log_text.tag_configure("amaran_kuning", background="#FFF200", foreground="#1B1B1B", font=("Consolas", 9, "bold"))
         self.log_text.tag_configure("info_na", background="#FCE4EC", foreground="#880E4F", font=("Consolas", 9, "bold"))
 
@@ -1268,6 +1303,7 @@ class ResitKerajaanApp:
     def _jana_fail_pdf_laporan(self, laluan_pdf, mesej_ringkasan, tarikh_resit="", helaian="", sertakan_log=False, teks_log_penuh=""):
         """Jana fail PDF rasmi (A4 Landskap) menggunakan PyMuPDF (fitz) yang kemas dan sedia dicetak."""
         doc = fitz.open()
+        # A4 Landscape: 842 x 595 pt (supaya jadual 102 aksara lebar muat sepenuhnya tanpa terpotong)
         page_w, page_h = 842, 595
         margin_x = 36
         margin_top = 36
@@ -1325,16 +1361,19 @@ class ResitKerajaanApp:
                     baris_semua.insert(idx_baris + 1, baki)
                     b_teks = potongan
 
-                if any(k in b_teks for k in ("SEMAKAN MANUAL N/A", "ALERT SALAH KODING", "PERLU KEY-IN MANUAL", "AMARAN NO. KAD")):
+                adalah_baris_tpp_merah = any(
+                    k in b_teks for k in ("[TPP MERAH", "TPP MERAH - ADJUST MANUAL")
+                )
+                if any(k in b_teks for k in ("SEMAKAN MANUAL N/A", "ALERT SALAH KODING", "PERLU KEY-IN MANUAL", "AMARAN NO. KAD", "[TPP MERAH")):
                     hl_rect = fitz.Rect(margin_x + 2, y_cursor - 8.5, page_w - margin_x - 2, y_cursor + 2.8)
-                    page.draw_rect(hl_rect, color=None, fill=(1.0, 0.96, 0.80))
+                    page.draw_rect(hl_rect, color=None, fill=(1.0, 0.94, 0.94) if adalah_baris_tpp_merah else (1.0, 0.96, 0.80))
 
                 page.insert_text(
                     fitz.Point(margin_x + 6, y_cursor),
                     b_teks,
                     fontname="cour",
                     fontsize=font_sz,
-                    color=(0.12, 0.05, 0.10),
+                    color=(0.80, 0.0, 0.0) if adalah_baris_tpp_merah else (0.12, 0.05, 0.10),
                 )
                 y_cursor += line_h
                 idx_baris += 1
@@ -1411,7 +1450,13 @@ class ResitKerajaanApp:
             )
 
     def _cetak_laporan_terus(self, parent_win, mesej_ringkasan, tarikh_resit="", helaian="", sertakan_log=False, teks_log_penuh=""):
-        """Cetak laporan melalui pencetak Windows atau buka pratonton PDF untuk cetakan."""
+        """
+        Cetak laporan melalui pencetak Windows:
+        1. Menjana PDF laporan berformat kemas di folder laporan_pdf.
+        2. Cuba menghantar arahan cetak terus ke pencetak lalai Windows (os.startfile(..., 'print')).
+        3. Jika PC/Surface Go tiada perisian PDF yang mendaftarkan kata kerja 'print' (WinError 1155),
+           tawarkan pratonton PDF (Ctrl+P untuk pilih Printer / Microsoft Print to PDF) atau cetakan terus Notepad.
+        """
         try:
             os.makedirs(LAPORAN_DIR, exist_ok=True)
             cap_masa = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -1540,7 +1585,13 @@ class ResitKerajaanApp:
                 bd=1,
             )
             txt.pack(fill="both", expand=True)
+            txt.tag_configure("tpp_merah_popup", foreground="#D50000", font=("Consolas", 9, "bold"))
             txt.insert(tk.END, mesej_teks)
+            # Merahkan semua baris/amaun TPP terlibat pada tetingkap ringkasan supaya jelas dilihat pengguna
+            for line_no, baris_p in enumerate(mesej_teks.splitlines(), start=1):
+                if "[TPP MERAH" in baris_p or "TPP MERAH - ADJUST MANUAL" in baris_p:
+                    for m_rm in re.finditer(r"(?:RM\s*[0-9]{1,3}(?:,[0-9]{3})*\.[0-9]{2}|G:[0-9]{1,3}(?:,[0-9]{3})*\.[0-9]{2}|\[TPP MERAH[^\]]*\]|TPP MERAH - ADJUST MANUAL \([^)]+\))", baris_p):
+                        txt.tag_add("tpp_merah_popup", f"{line_no}.{m_rm.start()}", f"{line_no}.{m_rm.end()}")
             txt.configure(state="disabled")
 
             btn_bar = tk.Frame(win, bg="#FFF0F5", padx=14, pady=10)
@@ -1777,13 +1828,28 @@ class ResitKerajaanApp:
             f"Penapis Tarikh Resit: {tarikh_str}  |  Sasaran: {nama_fail} [Helaian: {bulan}]"
         )
 
-    def log(self, mesej, tag=None):
+    def log(self, mesej, tag=None, subteks_merah=None):
         def _append():
             self.log_text.configure(state="normal")
+            start_idx = self.log_text.index(f"{tk.END}-1c")
             if tag:
                 self.log_text.insert(tk.END, mesej + "\n", tag)
             else:
                 self.log_text.insert(tk.END, mesej + "\n")
+            if subteks_merah:
+                senarai_sub = [subteks_merah] if isinstance(subteks_merah, str) else list(subteks_merah)
+                for sub_s in senarai_sub:
+                    if not sub_s:
+                        continue
+                    pos = start_idx
+                    while True:
+                        idx_found = self.log_text.search(sub_s, pos, stopindex=tk.END)
+                        if not idx_found:
+                            break
+                        end_found = f"{idx_found}+{len(sub_s)}c"
+                        self.log_text.tag_add("teks_tpp_merah", idx_found, end_found)
+                        pos = end_found
+                self.log_text.tag_raise("teks_tpp_merah")
             self.log_text.see(tk.END)
             self.log_text.configure(state="disabled")
         self.root.after(0, _append)
@@ -1920,14 +1986,14 @@ class ResitKerajaanApp:
         if not os.path.exists(excel_path):
             messagebox.showerror(
                 "Fail Excel Tidak Dijumpai",
-                f"Fail 'RESIT MASTERLIST {tahun}.xlsx' tidak dijumpai dalam folder:\n{folder_excel}\n\nSila klik 'Pilih Folder Excel...' untuk memilih lokasi fail Excel anda.",
+                f"Fail \'RESIT MASTERLIST {tahun}.xlsx\' tidak dijumpai dalam folder:\n{folder_excel}\n\nSila klik \'Pilih Folder Excel...\' untuk memilih lokasi fail Excel anda.",
             )
             return
 
         if not self.tesseract_path or not os.path.exists(self.tesseract_path):
             messagebox.showerror(
                 "Tesseract OCR Diperlukan",
-                "Perisian Tesseract OCR tidak dijumpai pada PC ini.\nSila pasang Tesseract OCR atau klik 'Tetapan OCR' untuk memilih fail tesseract.exe.",
+                "Perisian Tesseract OCR tidak dijumpai pada PC ini.\nSila pasang Tesseract OCR atau klik \'Tetapan OCR\' untuk memilih fail tesseract.exe.",
             )
             return
 
@@ -1978,47 +2044,131 @@ class ResitKerajaanApp:
         if ws.row_dimensions[src_row].height is not None:
             ws.row_dimensions[dst_row].height = ws.row_dimensions[src_row].height
 
-    def _cari_baris_gaya_bersih(self, ws, start_row, yellow_hex="FFFF00"):
-        """Cari baris berhampiran yang mempunyai gaya penuh dan bukan baris kuning SALAH KODING."""
+    @staticmethod
+    def _sel_fon_merah(cell):
+        fnt = cell.font
+        if fnt and fnt.color and fnt.color.type == "rgb" and fnt.color.rgb:
+            rgb_u = str(fnt.color.rgb).upper()[-6:]
+            return rgb_u in ("C00000", "FF0000", "D50000", "D00000", "CC0000")
+        return False
+
+    @staticmethod
+    def _adalah_fill_kuning(fill_obj, yellow_hex="FFFF00"):
+        if not fill_obj or fill_obj.fill_type != "solid" or not fill_obj.fgColor:
+            return False
+        if fill_obj.fgColor.type == "rgb" and fill_obj.fgColor.rgb:
+            return str(fill_obj.fgColor.rgb).upper()[-6:] == yellow_hex
+        return False
+
+    @staticmethod
+    def _cari_helaian_sepadan(wb, target_sheet):
+        """Padankan nama helaian walaupun terdapat ruang kosong di hujung (cth: 'APRIL ')."""
+        if target_sheet in wb.sheetnames:
+            return target_sheet
+        sasaran_norm = target_sheet.strip().upper()
+        for sh in wb.sheetnames:
+            if sh.strip().upper() == sasaran_norm:
+                return sh
+        return None
+
+    @staticmethod
+    def _kesan_baris_pengepala(ws):
+        """Kesan baris pengepala 'BIL' secara dinamik (menyokong kedua-dua Baris 5 dan Baris 7)."""
+        for r_hdr in range(1, 15):
+            val_a = str(ws.cell(row=r_hdr, column=1).value or "").strip().upper()
+            val_b = str(ws.cell(row=r_hdr, column=2).value or "").strip().upper()
+            if val_a == "BIL" and ("TARIKH" in val_b or "NO" in str(ws.cell(row=r_hdr, column=3).value or "").upper()):
+                return r_hdr
+        return 5
+
+    @staticmethod
+    def _kemaskini_julat_subtotal(ws, hdr_row, last_data_row):
+        """
+        Pastikan formula SUBTOTAL(109, ...) pada baris atas (sebelum pengepala) meliputi semua baris data
+        serta pastikan sel semakan =SUM(G<sub_row>+N<sub_row>) wujud.
+        """
+        data_start = hdr_row + 1
+        end_target = max(500, last_data_row + 50)
+        sub_row_found = None
+
+        for r_top in range(1, hdr_row):
+            for c_idx in range(7, 16):
+                val_f = ws.cell(row=r_top, column=c_idx).value
+                if isinstance(val_f, str) and "SUBTOTAL" in val_f.upper():
+                    sub_row_found = r_top
+                    col_let = ws.cell(row=r_top, column=c_idx).column_letter
+                    m_sub = re.search(r"SUBTOTAL\(\s*(\d+)\s*,\s*[A-Z]+\d+\s*:\s*[A-Z]+(\d+)\s*\)", val_f, re.IGNORECASE)
+                    if m_sub:
+                        func_num = m_sub.group(1)
+                        cur_end = int(m_sub.group(2))
+                        new_end = max(cur_end, end_target)
+                        ws.cell(row=r_top, column=c_idx).value = f"=SUBTOTAL({func_num},{col_let}{data_start}:{col_let}{new_end})"
+                        ws.cell(row=r_top, column=c_idx).number_format = "#,##0.00"
+
+        if sub_row_found is not None and sub_row_found >= 3:
+            chk_row = sub_row_found - 2
+            chk_cell = ws.cell(row=chk_row, column=14)
+            if chk_cell.value is None or (isinstance(chk_cell.value, str) and "G" in chk_cell.value.upper() and "N" in chk_cell.value.upper()):
+                chk_cell.value = f"=SUM(G{sub_row_found}+N{sub_row_found})"
+                chk_cell.number_format = "#,##0.00"
+
+    def _cari_baris_gaya_bersih(self, ws, start_row, min_data_row=6, yellow_hex="FFFF00"):
+        """Cari baris berhampiran yang mempunyai gaya penuh (termasuk warna Theme), bukan kuning SALAH KODING, dan bukan fon merah TPP."""
         for r in range(start_row, min(start_row + 25, ws.max_row + 1)):
             c1_fill = ws.cell(row=r, column=1).fill
             h_fill = ws.cell(row=r, column=8).fill
-            fg_c1 = c1_fill.fgColor.rgb if c1_fill and c1_fill.fgColor and c1_fill.fgColor.type == "rgb" else ""
-            if c1_fill and c1_fill.fill_type == "solid" and fg_c1.upper() != yellow_hex and h_fill and h_fill.fill_type == "solid":
+            if (
+                c1_fill
+                and c1_fill.fill_type == "solid"
+                and not self._adalah_fill_kuning(c1_fill, yellow_hex)
+                and h_fill
+                and h_fill.fill_type == "solid"
+                and not self._adalah_fill_kuning(h_fill, yellow_hex)
+                and not self._sel_fon_merah(ws.cell(row=r, column=7))
+            ):
                 return r
-        for r in range(start_row - 1, 5, -1):
+        for r in range(start_row - 1, min_data_row - 1, -1):
             c1_fill = ws.cell(row=r, column=1).fill
-            fg_c1 = c1_fill.fgColor.rgb if c1_fill and c1_fill.fgColor and c1_fill.fgColor.type == "rgb" else ""
-            if c1_fill and c1_fill.fill_type == "solid" and fg_c1.upper() != yellow_hex:
+            if (
+                c1_fill
+                and c1_fill.fill_type == "solid"
+                and not self._adalah_fill_kuning(c1_fill, yellow_hex)
+                and not self._sel_fon_merah(ws.cell(row=r, column=7))
+            ):
                 return r
         return None
 
-    def _tulis_baris_excel(self, ws, row_num, rec, yellow_fill, bil_val=None, template_row=None):
+    def _tulis_baris_excel(self, ws, row_num, rec, yellow_fill, bil_val=None, template_row=None, min_data_row=6):
         src_r = template_row if template_row is not None else (row_num - 1)
-        if src_r >= 6 and src_r != row_num:
+        if src_r >= min_data_row and src_r != row_num:
             self._salin_gaya_baris(ws, src_r, row_num, max_col=16)
 
         fill_putih = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
         fill_hijau_muda = PatternFill(start_color="E2EFDA", end_color="E2EFDA", fill_type="solid")
         fill_hijau_terang = PatternFill(start_color="92D050", end_color="92D050", fill_type="solid")
+        thin_side = Side(style="thin", color="000000")
+        border_piawai = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
 
         for col_idx in range(1, 17):
-            cur_fill = ws.cell(row=row_num, column=col_idx).fill
-            cur_rgb = (
-                cur_fill.fgColor.rgb.upper()
-                if cur_fill and cur_fill.fgColor and cur_fill.fgColor.type == "rgb" and cur_fill.fgColor.rgb
-                else ""
-            )
-            if cur_rgb in ("FFFFFF00", "FFFF00") or cur_fill is None or cur_fill.fill_type is None:
+            cell_c = ws.cell(row=row_num, column=col_idx)
+            cur_fill = cell_c.fill
+            # Bersihkan sebarang pewarisan warna kuning (00FFFF00 atau FFFFFF00) atau sel tanpa warna latar
+            if self._adalah_fill_kuning(cur_fill) or cur_fill is None or cur_fill.fill_type is None:
                 if col_idx <= 6:
-                    ws.cell(row=row_num, column=col_idx).fill = fill_putih
+                    cell_c.fill = fill_putih
                 elif col_idx == 8:
-                    ws.cell(row=row_num, column=col_idx).fill = fill_hijau_terang
+                    cell_c.fill = fill_hijau_terang
                 else:
-                    ws.cell(row=row_num, column=col_idx).fill = fill_hijau_muda
+                    cell_c.fill = fill_hijau_muda
+
+            # Pastikan setiap sel data mempunyai garis kotak (thin border) yang seragam
+            cur_b = cell_c.border
+            if not (cur_b and cur_b.left and cur_b.left.style and cur_b.right and cur_b.right.style):
+                cell_c.border = border_piawai
 
         if bil_val is not None:
             ws[f"A{row_num}"] = bil_val
+            ws[f"A{row_num}"].alignment = Alignment(horizontal="center", vertical="center")
 
         ws[f"B{row_num}"] = rec["TARIKH"]
         ws[f"C{row_num}"] = rec["NO_RESIT"]
@@ -2036,10 +2186,34 @@ class ResitKerajaanApp:
         else:
             ws[f"F{row_num}"] = None
 
+        perlu_merah_tpp = bool(rec.get("NA_UNCERTAIN_TPP_RED")) and float(rec["AMOUNTS_BY_COL"].get("G", 0.0) or 0.0) > 0.0
+
         for col_letter in KOD_COLUMNS:
             val = rec["AMOUNTS_BY_COL"].get(col_letter, 0.0)
-            ws[f"{col_letter}{row_num}"] = val
-            ws[f"{col_letter}{row_num}"].number_format = "#,##0.00"
+            cell_kod = ws[f"{col_letter}{row_num}"]
+            cell_kod.value = val
+            cell_kod.number_format = "#,##0.00"
+            base_f = cell_kod.font
+            fname = base_f.name if base_f and base_f.name else "Arial"
+            fsize = base_f.size if base_f and base_f.size else 10
+            if col_letter == "G" and perlu_merah_tpp:
+                # Merahkan teks nilai amaun TPP (Lajur G) pada baris No. Resit terlibat supaya pengguna boleh terus adjust nilai TPP
+                cell_kod.font = Font(
+                    name=fname,
+                    size=fsize,
+                    bold=True,
+                    italic=bool(base_f and base_f.italic),
+                    color="FF0000",
+                )
+            elif self._sel_fon_merah(cell_kod):
+                # Pastikan sel biasa tidak mewarisi warna merah daripada baris templat sebelumnya
+                cell_kod.font = Font(
+                    name=fname,
+                    size=fsize,
+                    bold=bool(base_f and base_f.bold),
+                    italic=bool(base_f and base_f.italic),
+                    color="000000",
+                )
 
         ws[f"O{row_num}"] = f"=SUM(G{row_num}:N{row_num})"
         ws[f"O{row_num}"].number_format = "#,##0.00"
@@ -2302,12 +2476,42 @@ class ResitKerajaanApp:
                     })
                     self.log(f"    [PERLU KEY-IN MANUAL N/A] {sebab_kabur}", "amaran_kuning")
 
-                # Lampirkan juga nombor resit & baris calon bagi setiap amaran manual supaya mudah dicari di Excel
+                # Lampirkan nombor resit & tandakan merah semua teks nilai amaun TPP pada baris No. Resit terlibat apabila #N/A / N/A tidak dapat dipastikan nilainya
                 for m_alert in manual_na_pdf:
-                    calon_sal = [
-                        r["NO_RESIT"] for r in resit_halaman_ini
-                        if r.get("MODE_BAYARAN") in m_alert.get("saluran", []) and r.get("NO_KP") is None
+                    sal_sasaran = [
+                        s for s in m_alert.get("saluran", [])
+                        if round(float(peta_na_pdf.get(s, 0.0) or 0.0), 2) <= 0.0
                     ]
+                    if m_alert.get("saluran") and not sal_sasaran:
+                        # Saluran pada amaran ini sudah berjaya dilaras automatik daripada halaman lain yang jelas dalam PDF sama
+                        continue
+
+                    # Hadkan penandaan merah TPP HANYA kepada saluran bank yang terlibat pada jadual #N/A (BIMB836 / BIMB858),
+                    # supaya resit agensi/bank lain seperti POS atau CIMB tidak turut dimerahkan secara salah.
+                    sal_bank_na = sal_sasaran if sal_sasaran else ["BIMB836", "BIMB858"]
+                    imej_resit_calon = [
+                        r for r in resit_halaman_ini
+                        if r.get("MODE_BAYARAN") in sal_bank_na
+                        and r.get("NO_KP") is None
+                        and float(r.get("AMOUNTS_BY_COL", {}).get("G", 0.0) or 0.0) > 0.0
+                    ]
+                    if not imej_resit_calon:
+                        imej_resit_calon = [
+                            r for r in resit_halaman_ini
+                            if r.get("MODE_BAYARAN") in sal_bank_na
+                            and float(r.get("AMOUNTS_BY_COL", {}).get("G", 0.0) or 0.0) > 0.0
+                        ]
+
+                    calon_sal = []
+                    for r_cal in imej_resit_calon:
+                        nr_cal = r_cal["NO_RESIT"]
+                        if nr_cal not in calon_sal:
+                            calon_sal.append(nr_cal)
+                        rec_master = records_by_resit.get(nr_cal, r_cal)
+                        rec_master["NA_UNCERTAIN_TPP_RED"] = True
+                        r_cal["NA_UNCERTAIN_TPP_RED"] = True
+
+                    m_alert["saluran"] = sal_sasaran or m_alert.get("saluran", [])
                     m_alert["tarikh_resit"] = ", ".join(tarikh_resit_unik_pdf) if tarikh_resit_unik_pdf else tarikh_sasaran_str
                     m_alert["calon_resit"] = calon_sal
                     amaran_na_manual_semua.append(m_alert)
@@ -2376,29 +2580,41 @@ class ResitKerajaanApp:
                 ))
                 return
 
-            if target_sheet not in wb.sheetnames:
+            actual_sheet = self._cari_helaian_sepadan(wb, target_sheet)
+            if not actual_sheet:
                 self.log(f"\n[RALAT] Helaian \'{target_sheet}\' tidak wujud dalam fail Excel.")
                 self.simpan_log_ke_fail(target_sheet, tarikh_sasaran_str)
                 self.root.after(0, lambda: messagebox.showerror("Helaian Tidak Wujud", f"Helaian \'{target_sheet}\' tidak dijumpai dalam fail Excel."))
                 return
 
-            ws = wb[target_sheet]
+            ws = wb[actual_sheet]
+            hdr_row = self._kesan_baris_pengepala(ws)
+            data_start_row = hdr_row + 1
 
             sedia_ada_map = {}
-            next_row = 6
-            last_bil = DEFAULT_START_BIL - 1
+            next_row = data_start_row
+            first_existing_bil = ws.cell(row=data_start_row, column=1).value
+            has_existing_data = (
+                ws.cell(row=data_start_row, column=2).value is not None
+                or ws.cell(row=data_start_row, column=3).value is not None
+            )
+            start_bil_anchor = (
+                int(first_existing_bil)
+                if (has_existing_data and isinstance(first_existing_bil, (int, float)) and int(first_existing_bil) == 1)
+                else DEFAULT_START_BIL
+            )
+            last_bil = start_bil_anchor - 1
 
             while ws.cell(row=next_row, column=2).value is not None or ws.cell(row=next_row, column=3).value is not None:
-                bil_val = ws.cell(row=next_row, column=1).value
-                if isinstance(bil_val, (int, float)):
-                    last_bil = int(bil_val)
+                last_bil += 1
+                ws.cell(row=next_row, column=1, value=last_bil)
                 tarikh_val = str(ws.cell(row=next_row, column=2).value or "").strip()
                 resit_val = str(ws.cell(row=next_row, column=3).value or "").strip()
                 if resit_val:
                     sedia_ada_map[resit_val] = (next_row, tarikh_val)
                 next_row += 1
 
-            baris_rujukan_gaya = self._cari_baris_gaya_bersih(ws, next_row)
+            baris_rujukan_gaya = self._cari_baris_gaya_bersih(ws, next_row, min_data_row=data_start_row)
 
             senarai_pendua = [r for r in records if r["NO_RESIT"] in sedia_ada_map]
             senarai_baharu = [r for r in records if r["NO_RESIT"] not in sedia_ada_map]
@@ -2455,18 +2671,15 @@ class ResitKerajaanApp:
                     })
 
             records_untuk_ditulis = []
+            set_resit_semasa = {r["NO_RESIT"] for r in records}
             if tindakan_pendua and senarai_pendua:
-                # Padam semua baris sedia ada bagi TARIKH RESIT sasaran sebelum menulis semula data baharu terformat
+                # Padam hanya baris sedia ada bagi TARIKH RESIT sasaran atau No. Resit yang dikemas kini dalam larian ini
                 baris_dipadam = []
-                for r_scan in range(6, next_row):
+                for r_scan in range(data_start_row, next_row):
                     dt_cell = str(ws.cell(row=r_scan, column=2).value or "").strip()
                     res_cell = str(ws.cell(row=r_scan, column=3).value or "").strip()
-                    if self._tarikh_sepadan(dt_cell, tahun_sasaran, target_sheet, hari_sasaran) or res_cell in sedia_ada_map:
+                    if self._tarikh_sepadan(dt_cell, tahun_sasaran, target_sheet, hari_sasaran) or res_cell in set_resit_semasa:
                         baris_dipadam.append(r_scan)
-
-                # Simpan BIL permulaan helaian sebelum pemadaman supaya penomboran semula konsisten
-                first_bil_sheet = ws.cell(row=6, column=1).value
-                start_bil_anchor = int(first_bil_sheet) if isinstance(first_bil_sheet, (int, float)) else DEFAULT_START_BIL
 
                 for r_del in sorted(baris_dipadam, reverse=True):
                     ws.delete_rows(r_del, 1)
@@ -2477,9 +2690,9 @@ class ResitKerajaanApp:
                         f"sebelum menulis semula data baharu terformat."
                     )
 
-                # Susun semula BIL dan kemas kini formula =SUM(G:N) bagi baris sedia ada yang beranjak ke atas
-                next_row = 6
-                last_bil = start_bil_anchor - 1
+                # Susun semula BIL bermula 1 secara berurutan dan kemas kini formula =SUM(G:N) bagi baris sedia ada
+                next_row = data_start_row
+                last_bil = DEFAULT_START_BIL - 1
                 while ws.cell(row=next_row, column=2).value is not None or ws.cell(row=next_row, column=3).value is not None:
                     last_bil += 1
                     ws.cell(row=next_row, column=1, value=last_bil)
@@ -2487,7 +2700,7 @@ class ResitKerajaanApp:
                     ws[f"O{next_row}"].number_format = "#,##0.00"
                     next_row += 1
 
-                baris_rujukan_gaya = self._cari_baris_gaya_bersih(ws, next_row)
+                baris_rujukan_gaya = self._cari_baris_gaya_bersih(ws, next_row, min_data_row=data_start_row)
                 records_untuk_ditulis = records
                 bil_dikemaskini = len(senarai_pendua)
             else:
@@ -2497,9 +2710,17 @@ class ResitKerajaanApp:
 
             for idx, rec in enumerate(records_untuk_ditulis):
                 row_num = next_row + idx
-                existing_a = ws.cell(row=row_num, column=1).value
-                bil_baru = (last_bil + idx + 1) if existing_a is None else None
-                self._tulis_baris_excel(ws, row_num, rec, yellow_fill, bil_val=bil_baru, template_row=baris_rujukan_gaya)
+                # Sentiasa tulis nombor BIL berurutan (1, 2, 3...) dan timpa sebarang sisa BIL lama pada baris templat kosong
+                bil_baru = last_bil + idx + 1
+                self._tulis_baris_excel(
+                    ws,
+                    row_num,
+                    rec,
+                    yellow_fill,
+                    bil_val=bil_baru,
+                    template_row=baris_rujukan_gaya,
+                    min_data_row=data_start_row,
+                )
                 _catat_semakan_baris(row_num, rec)
                 is_updated_row = bool(tindakan_pendua and rec["NO_RESIT"] in sedia_ada_map)
                 if not is_updated_row:
@@ -2510,19 +2731,58 @@ class ResitKerajaanApp:
                     for c in KOD_COLUMNS
                     if rec["AMOUNTS_BY_COL"].get(c, 0.0) > 0
                 ]
+                tpp_val_baris = float(rec["AMOUNTS_BY_COL"].get("G", 0.0) or 0.0)
+                adalah_tpp_merah = bool(rec.get("NA_UNCERTAIN_TPP_RED")) and tpp_val_baris > 0.0
+                nota_tpp_merah = f" [TPP MERAH - SILA ADJUST #N/A: RM {tpp_val_baris:,.2f}]" if adalah_tpp_merah else ""
+                sub_merah = [f"G:{tpp_val_baris:,.2f}", nota_tpp_merah.strip()]
+                if adalah_tpp_merah and round(float(rec["AMOUNT_TOTAL"]), 2) == round(tpp_val_baris, 2):
+                    sub_merah.append(f"RM {rec['AMOUNT_TOTAL']:,.2f}")
                 self.log(
                     f"  {tag_aksi} Baris {row_num} (BIL {ws[f'A{row_num}'].value}): {rec['TARIKH']} | {rec['NO_RESIT']} | "
                     f"{rec['MODE_BAYARAN']} | {rec['NAMA_PEMBAYAR']} | RM {rec['AMOUNT_TOTAL']:,.2f} "
-                    f"[{' + '.join(ringkasan_kol)}]"
+                    f"[{' + '.join(ringkasan_kol)}]{nota_tpp_merah}",
+                    subteks_merah=sub_merah if adalah_tpp_merah else None,
                 )
+
+            last_written_row = next_row + max(0, len(records_untuk_ditulis) - 1)
+            # Bersihkan sisa BIL tanpa data pada baris kosong di bawah jadual supaya helaian kemas
+            for r_tail in range(last_written_row + 1, ws.max_row + 1):
+                if ws.cell(row=r_tail, column=2).value is None and ws.cell(row=r_tail, column=3).value is None:
+                    if ws.cell(row=r_tail, column=1).value is not None:
+                        ws.cell(row=r_tail, column=1).value = None
+
+            # Auto-laras julat SUBTOTAL(109, ...) pada baris atas supaya tidak terpotong apabila rekod melebihi 185/231 baris
+            self._kemaskini_julat_subtotal(ws, hdr_row, last_written_row)
+
+            # Semak sela (gap) jujukan nombor siri resit (R302xxx) dalam helaian bulan semasa sebagai makluman audit
+            senarai_siri_sheet = []
+            for r_siri in range(data_start_row, ws.max_row + 1):
+                nr_s = str(ws.cell(row=r_siri, column=3).value or "").strip()
+                dt_s = str(ws.cell(row=r_siri, column=2).value or "").strip()
+                m_siri = re.search(r"R(\d{6})$", nr_s)
+                if m_siri:
+                    senarai_siri_sheet.append((int(m_siri.group(1)), nr_s, dt_s))
+            senarai_siri_sheet.sort(key=lambda x: x[0])
+            sela_resit_dikesan = []
+            for i_s in range(1, len(senarai_siri_sheet)):
+                prev_no, prev_str, prev_dt = senarai_siri_sheet[i_s - 1]
+                cur_no, cur_str, cur_dt = senarai_siri_sheet[i_s]
+                if cur_no - prev_no > 1:
+                    sela_resit_dikesan.append(
+                        f"{prev_str} ({prev_dt}) -> {cur_str} ({cur_dt}) [sela {cur_no - prev_no - 1} no. resit]"
+                    )
+            if sela_resit_dikesan:
+                self.log("\n[MAKLUMAN SELA SIRI NO. RESIT DALAM HELAIAN INI]:", "info_na")
+                for s_gap in sela_resit_dikesan[:8]:
+                    self.log(f"  • {s_gap}", "info_na")
 
             wb.save(excel_path)
 
             wb_check = load_workbook(excel_path, data_only=False)
-            ws_check = wb_check[target_sheet]
+            ws_check = wb_check[actual_sheet]
             tpp_terkumpul_akhir = 0.0
             na_terkumpul_akhir = 0.0
-            for r_chk in range(6, ws_check.max_row + 1):
+            for r_chk in range(data_start_row, ws_check.max_row + 1):
                 if ws_check.cell(row=r_chk, column=2).value is not None or ws_check.cell(row=r_chk, column=3).value is not None:
                     val_g = ws_check.cell(row=r_chk, column=7).value
                     val_n = ws_check.cell(row=r_chk, column=14).value
@@ -2571,40 +2831,62 @@ class ResitKerajaanApp:
                 )
                 self.log("======================================================================", "info_na")
 
+            senarai_resit_tpp_merah_popup = []
             if amaran_na_manual_semua:
-                # Cari baris sebenar resit induk berkaitan dalam helaian Excel untuk panduan key-in manual yang tepat
+                # Cari baris sebenar & amaun TPP bagi resit induk berkaitan dalam helaian Excel
                 peta_resit_ke_baris = {}
-                for r_idx_excel in range(6, ws.max_row + 1):
+                peta_resit_ke_tpp = {}
+                for r_idx_excel in range(data_start_row, ws.max_row + 1):
                     nr_cell = str(ws.cell(row=r_idx_excel, column=3).value or "").strip()
                     if nr_cell:
                         peta_resit_ke_baris[nr_cell] = r_idx_excel
+                        val_g_cell = ws.cell(row=r_idx_excel, column=7).value
+                        if isinstance(val_g_cell, (int, float)):
+                            peta_resit_ke_tpp[nr_cell] = round(float(val_g_cell), 2)
 
                 self.log("\n======================================================================", "amaran_kuning")
                 self.log(
-                    f"PERHATIAN: SEMAKAN & KEY-IN MANUAL NILAI 'N/A' DIPERLUKAN ({len(amaran_na_manual_semua)} JADUAL):",
+                    f"PERHATIAN: #N/A / N/A TIDAK PASTI NILAINYA — TEKS AMAUN TPP DIMERAHKAN ({len(amaran_na_manual_semua)} JADUAL):",
                     "amaran_kuning",
                 )
                 ringkasan_baris_banner = []
+                resit_merah_unik = []
                 for item_m in amaran_na_manual_semua:
-                    info_baris_excel = [
-                        f"{nr} (Baris {peta_resit_ke_baris[nr]})" if nr in peta_resit_ke_baris else nr
-                        for nr in item_m.get("calon_resit", [])
-                    ]
+                    info_baris_excel = []
+                    sub_merah_item = []
+                    for nr in item_m.get("calon_resit", []):
+                        tpp_semasa_nr = peta_resit_ke_tpp.get(
+                            nr,
+                            round(float(records_by_resit.get(nr, {}).get("AMOUNTS_BY_COL", {}).get("G", 0.0) or 0.0), 2),
+                        )
+                        tpp_str_nr = f"RM {tpp_semasa_nr:,.2f}"
+                        sub_merah_item.append(tpp_str_nr)
+                        if nr in peta_resit_ke_baris:
+                            butir_nr = f"{nr} (Baris {peta_resit_ke_baris[nr]}, Lajur G TPP MERAH: {tpp_str_nr})"
+                        else:
+                            butir_nr = f"{nr} (Lajur G TPP MERAH: {tpp_str_nr})"
+                        info_baris_excel.append(butir_nr)
+                        if nr not in resit_merah_unik:
+                            resit_merah_unik.append(nr)
+                            senarai_resit_tpp_merah_popup.append(f"  - [TPP MERAH] Resit {butir_nr}")
+
                     ruj_excel_str = ", ".join(info_baris_excel) if info_baris_excel else f"Helaian {target_sheet} ({tarikh_sasaran_str})"
-                    ringkasan_baris_banner.append(ruj_excel_str)
+                    if ruj_excel_str not in ringkasan_baris_banner:
+                        ringkasan_baris_banner.append(ruj_excel_str)
                     self.log(f"  ⚠ Fail PDF : {item_m['pdf']} (Hlm. {item_m['page']})", "amaran_kuning")
                     self.log(f"    Sebab    : {item_m['sebab']}", "amaran_kuning")
                     self.log(
-                        f"    Tindakan : Buka '{os.path.basename(excel_path)}' [{target_sheet}] -> Semak {ruj_excel_str}. "
-                        f"Masukkan amaun N/A di Lajur N & tolak nilai sama daripada Lajur G (TPP).",
+                        f"    Tindakan : Amaun TPP pada {ruj_excel_str} telah DIMERAHKAN di Excel. "
+                        f"Sila masukkan nilai #N/A di Lajur N & betulkan (adjust) nilai TPP merah di Lajur G.",
                         "amaran_kuning",
+                        subteks_merah=sub_merah_item,
                     )
                 self.log("======================================================================", "amaran_kuning")
 
                 teks_banner_menu = (
-                    f"⚠ TINDAKAN MANUAL N/A DIPERLUKAN ({tarikh_sasaran_str} - {target_sheet}): "
-                    f"Nilai 'N/A' pada jadual sukar dibaca oleh OCR. Sila semak jadual PDF & key-in manual di Lajur N "
-                    f"(serta tolak Lajur G TPP) pada: {'; '.join(ringkasan_baris_banner)}."
+                    f"⚠ #N/A TIDAK PASTI NILAINYA ({tarikh_sasaran_str} - {target_sheet}): "
+                    f"Teks nilai amaun TPP telah DIMERAHKAN di Excel pada {'; '.join(ringkasan_baris_banner)}. "
+                    f"Sila buka Excel, key-in nilai N/A di Lajur N & betulkan nilai TPP merah di Lajur G."
                 )
                 self._set_notis_na_menu_utama(teks_banner_menu)
             else:
@@ -2652,13 +2934,18 @@ class ResitKerajaanApp:
             laluan_log_tersimpan = self.simpan_log_ke_fail(target_sheet, tarikh_sasaran_str)
             trx_ringkas_popup = ", ".join(tarikh_trx_terlibat_semua) if tarikh_trx_terlibat_semua else "-"
 
-            if jumlah_na_dilaras > 0:
-                baris_status_na = f"\n• Notifikasi N/A Dilaras    : RM {jumlah_na_dilaras:,.2f} (TPP Di-Adjust: RM {tpp_terkumpul_akhir:,.2f})"
-            elif amaran_na_manual_semua:
-                baris_status_na = (
-                    f"\n• ⚠ SEMAKAN MANUAL N/A      : {len(amaran_na_manual_semua)} jadual sukar dibaca angkanya! "
-                    f"Sila semak Log kuning / sepanduk Menu Utama & key-in manual di Excel (Lajur N & Lajur G)."
+            butiran_merah_str = ("\n" + "\n".join(senarai_resit_tpp_merah_popup)) if senarai_resit_tpp_merah_popup else ""
+            if amaran_na_manual_semua:
+                info_auto_tambahan = (
+                    f" (Turut dilaras auto: RM {jumlah_na_dilaras:,.2f})" if jumlah_na_dilaras > 0 else ""
                 )
+                baris_status_na = (
+                    f"\n• ⚠ SEMAKAN MANUAL #N/A     : Nilai #N/A tidak dapat dipastikan ({len(amaran_na_manual_semua)} jadual){info_auto_tambahan}. "
+                    f"Teks amaun TPP terlibat telah DIMERAHKAN di Excel untuk dibetulkan (adjust) oleh pengguna:"
+                    f"{butiran_merah_str}"
+                )
+            elif jumlah_na_dilaras > 0:
+                baris_status_na = f"\n• Notifikasi N/A Dilaras    : RM {jumlah_na_dilaras:,.2f} (TPP Di-Adjust: RM {tpp_terkumpul_akhir:,.2f})"
             else:
                 baris_status_na = "\n• Status N/A                : Tiada N/A bagi resit tarikh ini (RM 0.00)"
 
